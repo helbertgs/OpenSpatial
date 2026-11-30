@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.2.0](https://github.com/helbertgs/OpenSpatial/compare/0.1.1...v0.2.0) (2026-11-30)
+
+
+### Features
+
+* make OpenSpatial correct and fast for 2D and 3D rendering ([#3](https://github.com/helbertgs/OpenSpatial/issues/3)) ([8fb1c9b](https://github.com/helbertgs/OpenSpatial/commit/8fb1c9b7607ea34425b1332526b83a699751f49e))
+
 ## [0.1.0] - 2026-06-24
 
 ### Added
