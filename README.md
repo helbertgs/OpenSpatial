@@ -114,6 +114,63 @@ transform = transform.concatenating(.init(translation: Vector3D(x: 5, y: 0, z: 0
 let transformedPoint = point.applying(transform)
 ```
 
+### Working with Rectangles
+
+`Rect3D` also works for flat (2D) rectangles: keep `z` and `depth` at `0`.
+
+```swift
+let plane = Rect3D(origin: .zero, size: Size3D(width: 10, height: 5, depth: 0))
+plane.isEmpty   // false: a rectangle is empty only when two or more dimensions are zero
+
+// Transforming a rectangle returns the bounding box of its transformed corners.
+let rotation = AffineTransform3D(rotation: Rotation3D(angle: .degrees(90), axis: .z))
+let rotated = plane.applying(rotation)   // x: -5...0, y: 0...10
+
+// `Rect3D.null` represents "no rectangle" and is the neutral element of `union`.
+var bounds = Rect3D.null
+for point in [Point3D(x: 1, y: 2), Point3D(x: 4, y: -1), Point3D(x: 3, y: 5)] {
+    bounds = bounds.union(Rect3D(origin: point, size: .zero))
+}
+// bounds: origin (1, -1, 0), size (3, 6, 0)
+```
+
+> **Negative sizes.** A `Rect3D` may have a negative size. `min` and `max` always return the smallest and
+> largest corner, so `intersects(_:)`, `contains(_:)`, `contains(point:)`, `intersection(_:)`, `union(_:)` and
+> `Point3D.clamped(to:)` behave as they do for `standardized`, and `integral` and `applying(_:)` return a rectangle
+> with a non-negative size. `==` compares `origin` and `size` exactly as stored, so use `standardized` first
+> when you need to compare two rectangles for equality.
+
+> **JSON and infinite values.** `Rect3D.null` and `Rect3D.infinity` hold infinite coordinates, which the
+> default `JSONEncoder` rejects. To encode them, set
+> `nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity:negativeInfinity:nan:)` on the
+> encoder and the matching `nonConformingFloatDecodingStrategy = .convertFromString(...)` on the decoder.
+> Avoid storing these sentinel values; prefer `nil` or check `isNull` before encoding.
+
+### Working with Coordinate Spaces
+
+`transform(from:)` returns the transform that carries coordinates of the other space into this one.
+`convert(value:from:)` brings a value from another space into this one, and `convert(value:to:)` expresses a
+value of this space in another space.
+
+### Conventions
+
+- **Row vectors.** A point is transformed as a row vector, `p * M`, so the translation of a 4×4 transform
+  is stored in its bottom row (`[3, 0]`, `[3, 1]`, `[3, 2]`). `A * B` applies `A` first and `B` second.
+  `ProjectiveTransform3D.isAffine` is `true` when the last column is `[0, 0, 0, 1]`, so a translation keeps
+  a transform affine.
+- **Rotations.** Rotations are right-handed and counterclockwise when looking against the axis: a rotation
+  of 90° about `z` maps `x` onto `y`. `Rotation3D` always stores a unit quaternion; a zero or non-finite
+  quaternion becomes the identity.
+- **Euler angles.** `EulerAngles.Order.xyz` rotates about `x` first, then `y`, then `z`. `.zxy` rotates about
+  `z` first, then `x`, then `y`. `Quaternion3D.eulerAngles(order:)` reverses them; at gimbal lock the third
+  angle is reported as zero.
+- **Scale, rotation and translation.** `AffineTransform3D(rotation:scale:translation:)` rotates, then scales,
+  then translates. A negative `scale.width` represents a reflection, and `rotation` is then a proper rotation.
+- **Poses.** `Pose3D` and `ScaledPose3D` map a point `p` to `rotation * (scale * p) + position`. Multiplying
+  two scaled poses composes them as functions: `(a * b)(p) = a(b(p))`.
+- **Directions and sizes.** `Vector3D.applying(_:)` and `Size3D.applying(_:)` use only the linear part of an
+  affine transform (translation does not move a vector), unlike `Point3D.applying(_:)`.
+
 ### Raycasting
 
 ```swift
