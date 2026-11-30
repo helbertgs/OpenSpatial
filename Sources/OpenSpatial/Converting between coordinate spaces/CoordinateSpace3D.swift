@@ -36,9 +36,10 @@ public protocol CoordinateSpace3D: Sendable {
     /// A default implementation is provided which uses root level conversions.
     func transform(from targetCoordinateSpace: Self) throws -> ProjectiveTransform3D
 
-    /// Returns the accumulated transform from this space up to the root,
-    /// expressed as the chain selfFromRoot = t1 * t2 * ... * tN where t1 is
-    /// the space's own ancestorFromSpaceTransform and tN is the root's.
+    /// Returns the accumulated transform that carries coordinates of this space up to the root,
+    /// expressed as the chain t1 * t2 * ... * tN where t1 is the space's own
+    /// ancestorFromSpaceTransform and tN is the root's. With the row-vector convention
+    /// used by this package, `t1 * t2` applies `t1` first.
     func _transformToRoot() throws -> ProjectiveTransform3D
 }
 
@@ -71,20 +72,16 @@ extension CoordinateSpace3D {
 
 extension CoordinateSpace3D {
 
-    /// Returns a transform of this coordinate space from the target coordinate space.
+    /// Returns a transform that carries coordinates of the target coordinate space into this one.
     ///
-    /// Traverses both spaces to their respective roots and returns
-    /// `selfFromRoot.inverse * targetFromRoot`.
+    /// Traverses both spaces to their respective roots. With the row-vector convention
+    /// used by this package, the result is `targetToRoot * selfToRoot.inverse`: it takes a point
+    /// expressed in `target`, moves it to the root, and then expresses it in this space.
     ///
     /// - Parameter target: Another coordinate space.
     public func transform<Space>(from target: Space) throws -> ProjectiveTransform3D
     where Space: CoordinateSpace3D {
-        let selfFromRoot = try _transformToRoot()
-        let targetFromRoot = try target._transformToRoot()
-        guard let selfFromRootInverse = selfFromRoot.inverse else {
-            throw Error.noAncestorSpace
-        }
-        return selfFromRootInverse * targetFromRoot
+        try _resolveTransform(from: target)
     }
 
     /// Converts a value from this coordinate space to another.
@@ -95,7 +92,7 @@ extension CoordinateSpace3D {
     /// - Returns: The value converted to the target coordinate space.
     public func convert<T, Space>(value: T, to targetCoordinateSpace: Space) throws -> T
     where T: ProjectiveTransformable3D, Space: CoordinateSpace3D {
-        let t = try transform(from: targetCoordinateSpace)
+        let t = try targetCoordinateSpace._resolveTransform(from: self)
         return value.applying(t)
     }
 
@@ -107,7 +104,7 @@ extension CoordinateSpace3D {
     /// - Returns: The value converted to this coordinate space.
     public func convert<T, Space>(value: T, from sourceCoordinateSpace: Space) throws -> T
     where T: ProjectiveTransformable3D, Space: CoordinateSpace3D {
-        let t = try sourceCoordinateSpace.transform(from: self)
+        let t = try _resolveTransform(from: sourceCoordinateSpace)
         return value.applying(t)
     }
 
@@ -119,7 +116,7 @@ extension CoordinateSpace3D {
     /// - Returns: The value converted to the target coordinate space.
     public func convert<T>(value: T, to targetCoordinateSpace: Self) throws -> T
     where T: ProjectiveTransformable3D {
-        let t = try transform(from: targetCoordinateSpace)
+        let t = try targetCoordinateSpace.transform(from: self)
         return value.applying(t)
     }
 
@@ -131,7 +128,7 @@ extension CoordinateSpace3D {
     /// - Returns: The value converted to this coordinate space.
     public func convert<T>(value: T, from sourceCoordinateSpace: Self) throws -> T
     where T: ProjectiveTransformable3D {
-        let t = try sourceCoordinateSpace.transform(from: self)
+        let t = try transform(from: sourceCoordinateSpace)
         return value.applying(t)
     }
 }
@@ -141,14 +138,22 @@ extension CoordinateSpace3D {
     /// Returns a transform of this coordinate space from the target coordinate space
     /// when both spaces are of the same type.
     ///
-    /// Delegates to the generic `transform(from:)` overload.
+    /// Delegates to the shared root-based computation.
     public func transform(from target: Self) throws -> ProjectiveTransform3D {
-        let selfFromRoot = try _transformToRoot()
-        let targetFromRoot = try target._transformToRoot()
-        guard let selfFromRootInverse = selfFromRoot.inverse else {
-            throw Error.noAncestorSpace
+        try _resolveTransform(from: target)
+    }
+
+    /// Computes the transform that carries coordinates of `target` into this space.
+    ///
+    /// Both spaces are taken to the root: `targetToRoot * selfToRoot.inverse`.
+    func _resolveTransform<Space>(from target: Space) throws -> ProjectiveTransform3D
+    where Space: CoordinateSpace3D {
+        let selfToRoot = try _transformToRoot()
+        let targetToRoot = try target._transformToRoot()
+        guard let rootToSelf = selfToRoot.inverse else {
+            throw Error.nonInvertibleTransform
         }
-        return selfFromRootInverse * targetFromRoot
+        return targetToRoot * rootToSelf
     }
 }
 
@@ -167,12 +172,7 @@ struct _MappedCoordinateSpace<Base: CoordinateSpace3D>: CoordinateSpace3D {
     }
 
     func transform(from target: _MappedCoordinateSpace<Base>) throws -> ProjectiveTransform3D {
-        let selfFromRoot = try _transformToRoot()
-        let targetFromRoot = try target._transformToRoot()
-        guard let selfFromRootInverse = selfFromRoot.inverse else {
-            throw Error.noAncestorSpace
-        }
-        return selfFromRootInverse * targetFromRoot
+        try _resolveTransform(from: target)
     }
 }
 

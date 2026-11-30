@@ -10,13 +10,35 @@
 
 import Foundation
 
-public enum Error: Swift.Error {
-    case outOfRage
+/// The errors thrown by OpenSpatial.
+public enum Error: Swift.Error, Equatable, Hashable, Sendable {
+
+    /// A component index is outside the valid range (for a 3D value, 0, 1 or 2; for a quaternion, 0 to 3).
+    case outOfRange
+
+    /// A coordinate space has no ancestor, so it has no transform to an ancestor.
     case noAncestorSpace
+
+    /// A transform that must be inverted is singular.
+    case nonInvertibleTransform
 }
 
-extension Error {
-    public var localizedDescription: String {
-        "Index out of range. Valid indices are 0, 1, and 2."
+extension Error: LocalizedError, CustomStringConvertible {
+
+    /// A message that describes the error.
+    public var errorDescription: String? {
+        switch self {
+        case .outOfRange:
+            "The component index is out of range."
+        case .noAncestorSpace:
+            "The coordinate space has no ancestor space."
+        case .nonInvertibleTransform:
+            "The transform is singular and cannot be inverted."
+        }
+    }
+
+    /// A textual representation of the error.
+    public var description: String {
+        errorDescription ?? "OpenSpatial error"
     }
 }

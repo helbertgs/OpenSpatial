@@ -11,7 +11,7 @@
 import Foundation
 
 /// The axis of a shear transform.
-public enum AxisWithFactors {
+public enum AxisWithFactors: Codable, Equatable, Hashable, Sendable {
 
     /// The shear is on the _x_ axis using the _y_ and _z_ shear factors.
     case xAxis(yShearFactor: Double, zShearFactor: Double)

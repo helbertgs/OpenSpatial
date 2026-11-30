@@ -64,10 +64,10 @@ struct ProjectiveTransform3DTests {
 
     @Test func testIsAffineFalse() {
         let m: [[Double]] = [
-            [1, 0, 0, 0],
+            [1, 0, 0, 0.1],
             [0, 1, 0, 0],
             [0, 0, 1, 0],
-            [0.1, 0, 0, 1]
+            [0, 0, 0, 1]
         ]
         #expect(!ProjectiveTransform3D(matrix: m).isAffine)
     }
@@ -160,22 +160,33 @@ struct ProjectiveTransform3DTests {
 
     // MARK: - isAffine additional cases
 
-    @Test func testIsAffineWithNonZeroM30() {
+    @Test func testIsAffineWithNonZeroM03() {
+        var t = ProjectiveTransform3D()
+        t[0, 3] = 0.5
+        #expect(!t.isAffine)
+    }
+
+    @Test func testIsAffineWithNonZeroM13() {
+        var t = ProjectiveTransform3D()
+        t[1, 3] = -1.0
+        #expect(!t.isAffine)
+    }
+
+    @Test func testIsAffineWithNonZeroM23() {
+        var t = ProjectiveTransform3D()
+        t[2, 3] = 0.001
+        #expect(!t.isAffine)
+    }
+
+    @Test func testIsAffineWithTranslationIsAffine() {
+        // The package multiplies points as row vectors, so the translation is stored in the bottom row.
         var t = ProjectiveTransform3D()
         t[3, 0] = 0.5
-        #expect(!t.isAffine)
-    }
-
-    @Test func testIsAffineWithNonZeroM31() {
-        var t = ProjectiveTransform3D()
         t[3, 1] = -1.0
-        #expect(!t.isAffine)
-    }
-
-    @Test func testIsAffineWithNonZeroM32() {
-        var t = ProjectiveTransform3D()
         t[3, 2] = 0.001
-        #expect(!t.isAffine)
+        #expect(t.isAffine)
+        let translation = ProjectiveTransform3D(AffineTransform3D(translation: Vector3D(x: 3, y: -4, z: 5)))
+        #expect(translation.isAffine)
     }
 
     @Test func testIsAffineWithM33NotOne() {

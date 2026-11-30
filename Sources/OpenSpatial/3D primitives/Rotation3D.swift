@@ -18,6 +18,12 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     private let _quaternion: Quaternion3D
 
+    /// Wraps a quaternion that is already normalized.
+    @inline(__always)
+    private init(unit: Quaternion3D) {
+        _quaternion = unit
+    }
+
     // MARK: - Creating a 3D rotation structure
 
     /// Creates an identity rotation.
@@ -28,43 +34,28 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     /// Creates a rotation structure with the specified Euler angles.
     ///
+    /// ``EulerAngles/Order/xyz`` rotates about `x` first, then `y`, then `z`;
+    /// ``EulerAngles/Order/zxy`` rotates about `z` first, then `x`, then `y`.
+    ///
     /// - Parameter eulerAngles: A structure that specifies the order and values of the Euler angles.
     public init(eulerAngles: EulerAngles) {
-        // Quaternion3D(eulerAngles:) uses full angles, not half angles, which gives wrong results.
-        // Implement the standard half-angle Euler→quaternion conversion directly.
-        let hx = eulerAngles.x.radians * 0.5
-        let hy = eulerAngles.y.radians * 0.5
-        let hz = eulerAngles.z.radians * 0.5
-        let cx = Foundation.cos(hx)
-        let sx = Foundation.sin(hx)
-        let cy = Foundation.cos(hy)
-        let sy = Foundation.sin(hy)
-        let cz = Foundation.cos(hz)
-        let sz = Foundation.sin(hz)
-        switch eulerAngles.order {
-        case .xyz:
-            _quaternion = Quaternion3D(
-                x: sx * cy * cz - cx * sy * sz,
-                y: cx * sy * cz + sx * cy * sz,
-                z: cx * cy * sz - sx * sy * cz,
-                w: cx * cy * cz + sx * sy * sz
-            )
-        case .zxy:
-            _quaternion = Quaternion3D(
-                x: sx * cy * cz + cx * sy * sz,
-                y: cx * sy * cz - sx * cy * sz,
-                z: cx * cy * sz + sx * sy * cz,
-                w: cx * cy * cz - sx * sy * sz
-            )
-        }
+        _quaternion = Quaternion3D(eulerAngles)
     }
 
     /// Creates a rotation structure with the specified quaternion.
     ///
+    /// The quaternion is normalized. A zero, infinite or NaN quaternion has no direction, so the result
+    /// is the identity rotation.
+    ///
     /// - Parameter quaternion: A quaternion that represents the rotation.
     @inline(__always)
     public init(quaternion: Quaternion3D) {
-        _quaternion = quaternion.normalized
+        let length = quaternion.length
+        if length > 0, length.isFinite {
+            _quaternion = quaternion.normalized
+        } else {
+            _quaternion = Quaternion3D(x: 0, y: 0, z: 0, w: 1)
+        }
     }
 
     /// Creates a rotation structure with the specified axis and angle.
@@ -101,13 +92,32 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     /// Creates a rotation structure with the specified forward and up vectors.
     ///
+    /// The rotation maps the `+z` axis onto `forward` and the `+y` axis as close to `up` as possible.
+    /// When `up` is zero or parallel to `forward`, a perpendicular axis is chosen so the rotation is still valid.
+    /// A zero `forward` gives the identity rotation.
+    ///
     /// - Parameter forward: The forward vector of the rotation.
     /// - Parameter up: The up vector of the rotation.
     public init(forward: Vector3D, up: Vector3D) {
         let f = forward.normalized
-        let r = up.normalized.cross(f).normalized
+        guard f.lengthSquared > 0 else {
+            _quaternion = Quaternion3D(x: 0, y: 0, z: 0, w: 1)
+            return
+        }
+        var r = up.normalized.cross(f)
+        if r.lengthSquared < 1e-24 {
+            let helper: Vector3D
+            if abs(f.x) <= abs(f.y) && abs(f.x) <= abs(f.z) {
+                helper = Vector3D(x: 1, y: 0, z: 0)
+            } else if abs(f.y) <= abs(f.z) {
+                helper = Vector3D(x: 0, y: 1, z: 0)
+            } else {
+                helper = Vector3D(x: 0, y: 0, z: 1)
+            }
+            r = helper.cross(f)
+        }
+        r = r.normalized
         let u = f.cross(r)
-        // Build quaternion from rotation matrix columns [right, up, forward]
         let trace = r.x + u.y + f.z
         let q: Quaternion3D
         if trace > 0 {
@@ -134,19 +144,20 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     /// The angle of the rotation derived from the quaternion.
     public var angle: Angle2D {
-        let w = Swift.max(-1.0, Swift.min(1.0, _quaternion.w))
-        return Angle2D(radians: 2.0 * Foundation.acos(w))
+        let q = _quaternion
+        let sinHalfAngle = Foundation.sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
+        return Angle2D(radians: 2.0 * Foundation.atan2(sinHalfAngle, q.w))
     }
 
     /// The normalised rotation axis derived from the quaternion xyz components.
     public var axis: RotationAxis3D {
-        let sinHalfAngle = Foundation.sqrt(1.0 - _quaternion.w * _quaternion.w)
+        let q = _quaternion
+        let sinHalfAngle = Foundation.sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
         guard sinHalfAngle > 1e-10 else {
             return RotationAxis3D(x: 0, y: 1, z: 0)
         }
         let inv = 1.0 / sinHalfAngle
-        return RotationAxis3D(
-            x: _quaternion.x * inv, y: _quaternion.y * inv, z: _quaternion.z * inv)
+        return RotationAxis3D(x: q.x * inv, y: q.y * inv, z: q.z * inv)
     }
 
     /// A quaternion that represents the rotation.
@@ -168,7 +179,7 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     /// Returns the inverse of the rotation.
     public var inverse: Rotation3D {
-        Rotation3D(quaternion: _quaternion.conjugated())
+        Rotation3D(unit: _quaternion.conjugated())
     }
 
     /// Rotates the given vector by this rotation.
@@ -178,7 +189,7 @@ public struct Rotation3D: Copyable, Codable, Equatable, Hashable, Sendable {
     /// - Complexity: O(1)
     @inline(__always)
     public func act(_ vector: Vector3D) -> Vector3D {
-        _quaternion.act(vector)
+        vector.rotated(byUnit: _quaternion)
     }
 }
 
@@ -186,16 +197,17 @@ extension Rotation3D: ProjectiveTransformable3D {
 
     /// Returns a transformed copy of the rotation.
     ///
-    /// When the transform is affine, extracts its rotation component and
-    /// composes it with this rotation. Otherwise returns self unchanged.
+    /// When the transform is affine, extracts its rotation component and rotates this rotation by it:
+    /// the result is `transform.rotation * self`. Translation and scale do not change an orientation.
+    /// When the transform is not affine, returns `self` unchanged.
     ///
     /// - Parameter transform: A projective transform to apply.
     /// - Returns: The transformed rotation.
     /// - Complexity: O(1)
     public func applying(_ transform: ProjectiveTransform3D) -> Rotation3D {
         guard transform.isAffine else { return self }
-        let affineRotation = AffineTransform3D(matrix: transform.matrix).rotation
-        return Rotation3D(quaternion: quaternion * affineRotation.quaternion)
+        let affineRotation = AffineTransform3D(transform).rotation
+        return Rotation3D(quaternion: affineRotation.quaternion * quaternion)
     }
 }
 
@@ -203,6 +215,6 @@ extension Rotation3D: CustomStringConvertible {
 
     /// A textual representation of the rotation.
     public var description: String {
-        "(angle: \(_quaternion.w), axis: \(axis))"
+        "(angle: \(angle.radians), axis: \(axis))"
     }
 }

@@ -49,15 +49,20 @@ public struct SphericalCoordinates3D: Codable, Equatable, Hashable, Sendable {
     /// - Parameter point: The Cartesian point to convert.
     @inline(__always)
     public init(_ point: Point3D) {
-        let r = Foundation.sqrt(point.x * point.x + point.y * point.y + point.z * point.z)
-        self.radius = r
-        if r == 0 {
+        let scale = Swift.max(Swift.abs(point.x), Swift.abs(point.y), Swift.abs(point.z))
+        guard scale > 0, scale.isFinite else {
+            self.radius = scale.isFinite ? 0 : scale
             self.inclination = Angle2D(radians: 0)
             self.azimuth = Angle2D(radians: 0)
-        } else {
-            self.inclination = Angle2D(radians: Foundation.acos(point.y / r))
-            self.azimuth = Angle2D(radians: Foundation.atan2(point.z, point.x))
+            return
         }
+        let nx = point.x / scale
+        let ny = point.y / scale
+        let nz = point.z / scale
+        let norm = Foundation.sqrt(nx * nx + ny * ny + nz * nz)
+        self.radius = scale * norm
+        self.inclination = Angle2D(radians: Foundation.acos(Swift.max(-1, Swift.min(1, ny / norm))))
+        self.azimuth = Angle2D(radians: Foundation.atan2(point.z, point.x))
     }
 
     // MARK: - Converting to Cartesian

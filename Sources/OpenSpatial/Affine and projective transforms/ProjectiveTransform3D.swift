@@ -40,6 +40,10 @@ public struct ProjectiveTransform3D: Equatable, Hashable, Sendable {
     /// - Parameter matrix: The source matrix in row-major order.
     @inline(__always)
     public init(matrix: [[Double]]) {
+        precondition(
+            matrix.count == 4 && matrix.allSatisfy { $0.count == 4 },
+            "A projective transform needs a 4x4 matrix."
+        )
         _m00 = matrix[0][0]; _m01 = matrix[0][1]; _m02 = matrix[0][2]; _m03 = matrix[0][3]
         _m10 = matrix[1][0]; _m11 = matrix[1][1]; _m12 = matrix[1][2]; _m13 = matrix[1][3]
         _m20 = matrix[2][0]; _m21 = matrix[2][1]; _m22 = matrix[2][2]; _m23 = matrix[2][3]
@@ -110,9 +114,13 @@ public struct ProjectiveTransform3D: Equatable, Hashable, Sendable {
 
     /// A Boolean value that indicates whether the transform is an affine transform.
     ///
-    /// Returns `true` when the bottom row is `[0, 0, 0, 1]`.
+    /// Returns `true` when the last column is `[0, 0, 0, 1]`, that is, when the transform has no perspective part.
+    ///
+    /// This package multiplies a point as a row vector (`p * M`), so the translation lives in the bottom row
+    /// (`_m30`, `_m31`, `_m32`) and the perspective terms live in the last column. A transform with a translation
+    /// is still affine.
     public var isAffine: Bool {
-        _m30 == 0 && _m31 == 0 && _m32 == 0 && _m33 == 1
+        _m03 == 0 && _m13 == 0 && _m23 == 0 && _m33 == 1
     }
 
     /// A Boolean value that indicates whether the transform is the identity transform.
@@ -126,39 +134,19 @@ public struct ProjectiveTransform3D: Equatable, Hashable, Sendable {
     ///
     /// - Complexity: O(1)
     public var inverse: ProjectiveTransform3D? {
-        var m = matrix
-        var inv: [[Double]] = [
-            [1, 0, 0, 0],
-            [0, 1, 0, 0],
-            [0, 0, 1, 0],
-            [0, 0, 0, 1],
-        ]
-        for col in 0..<4 {
-            var pivotRow = col
-            var maxVal = Swift.abs(m[col][col])
-            for row in (col + 1)..<4 {
-                let v = Swift.abs(m[row][col])
-                if v > maxVal { maxVal = v; pivotRow = row }
-            }
-            guard maxVal > 1e-12 else { return nil }
-            if pivotRow != col {
-                m.swapAt(col, pivotRow)
-                inv.swapAt(col, pivotRow)
-            }
-            let pivot = m[col][col]
-            for j in 0..<4 {
-                m[col][j] /= pivot
-                inv[col][j] /= pivot
-            }
-            for row in 0..<4 where row != col {
-                let factor = m[row][col]
-                for j in 0..<4 {
-                    m[row][j] -= factor * m[col][j]
-                    inv[row][j] -= factor * inv[col][j]
-                }
-            }
+        withUnsafeTemporaryAllocation(of: Double.self, capacity: 32) { buffer -> ProjectiveTransform3D? in
+            buffer[0] = _m00; buffer[1] = _m01; buffer[2] = _m02; buffer[3] = _m03
+            buffer[4] = _m10; buffer[5] = _m11; buffer[6] = _m12; buffer[7] = _m13
+            buffer[8] = _m20; buffer[9] = _m21; buffer[10] = _m22; buffer[11] = _m23
+            buffer[12] = _m30; buffer[13] = _m31; buffer[14] = _m32; buffer[15] = _m33
+            guard Matrix4x4.invertInPlace(buffer) else { return nil }
+            var result = ProjectiveTransform3D()
+            result._m00 = buffer[16]; result._m01 = buffer[17]; result._m02 = buffer[18]; result._m03 = buffer[19]
+            result._m10 = buffer[20]; result._m11 = buffer[21]; result._m12 = buffer[22]; result._m13 = buffer[23]
+            result._m20 = buffer[24]; result._m21 = buffer[25]; result._m22 = buffer[26]; result._m23 = buffer[27]
+            result._m30 = buffer[28]; result._m31 = buffer[29]; result._m32 = buffer[30]; result._m33 = buffer[31]
+            return result
         }
-        return ProjectiveTransform3D(matrix: inv)
     }
 
     // MARK: - Concatenation
@@ -218,8 +206,16 @@ public struct ProjectiveTransform3D: Equatable, Hashable, Sendable {
 extension ProjectiveTransform3D: Codable {
 
     public init(from decoder: Decoder) throws {
-        let m = try [[Double]](from: decoder)
-        self.init(matrix: m)
+        let rows = try [[Double]](from: decoder)
+        guard rows.count == 4, rows.allSatisfy({ $0.count == 4 }) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "A projective transform must be encoded as a 4x4 matrix."
+                )
+            )
+        }
+        self.init(matrix: rows)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -237,16 +233,25 @@ extension ProjectiveTransform3D: Shearable3D {
     /// - Returns: A new sheared projective transform.
     /// - Complexity: O(1)
     public func sheared(_ shear: AxisWithFactors) -> ProjectiveTransform3D {
-        var s = ProjectiveTransform3D()
+        var r = self
         switch shear {
         case .xAxis(let ky, let kz):
-            s._m10 = ky; s._m20 = kz
+            r._m00 = _m00 + _m01 * ky + _m02 * kz
+            r._m10 = _m10 + _m11 * ky + _m12 * kz
+            r._m20 = _m20 + _m21 * ky + _m22 * kz
+            r._m30 = _m30 + _m31 * ky + _m32 * kz
         case .yAxis(let kx, let kz):
-            s._m01 = kx; s._m21 = kz
+            r._m01 = _m00 * kx + _m01 + _m02 * kz
+            r._m11 = _m10 * kx + _m11 + _m12 * kz
+            r._m21 = _m20 * kx + _m21 + _m22 * kz
+            r._m31 = _m30 * kx + _m31 + _m32 * kz
         case .zAxis(let kx, let ky):
-            s._m02 = kx; s._m12 = ky
+            r._m02 = _m00 * kx + _m01 * ky + _m02
+            r._m12 = _m10 * kx + _m11 * ky + _m12
+            r._m22 = _m20 * kx + _m21 * ky + _m22
+            r._m32 = _m30 * kx + _m31 * ky + _m32
         }
-        return self * s
+        return r
     }
 }
 

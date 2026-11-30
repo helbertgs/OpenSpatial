@@ -37,41 +37,54 @@ extension Ray3D {
         self.direction = direction.normalized
     }
 
-    /// Returns `true` if the the ray intersects the specified rectangle.
+    /// Returns `true` if the ray intersects the specified rectangle.
+    ///
+    /// The ray starts at its origin and extends forward only. Touching a face or an edge counts as an
+    /// intersection, including a ray that runs along a face (its direction is parallel to the face). A ray
+    /// with a zero direction is a point and intersects when the point is inside. A ``Rect3D/null`` rectangle
+    /// is never hit.
     ///
     /// - Parameter rect: The second primitive.
     /// - Complexity: O(1)
     @inline(__always)
     public func intersects(_ rect: Rect3D) -> Bool {
-        let invDirX = direction.x == 0 ? Double.infinity : 1.0 / direction.x
-        let invDirY = direction.y == 0 ? Double.infinity : 1.0 / direction.y
-        let invDirZ = direction.z == 0 ? Double.infinity : 1.0 / direction.z
+        if rect.isNull { return false }
+        let lo = rect.min
+        let hi = rect.max
+        var tmin = -Double.infinity
+        var tmax = Double.infinity
 
-        let tx1 = (rect.min.x - origin.x) * invDirX
-        let tx2 = (rect.max.x - origin.x) * invDirX
-        let ty1 = (rect.min.y - origin.y) * invDirY
-        let ty2 = (rect.max.y - origin.y) * invDirY
-        let tz1 = (rect.min.z - origin.z) * invDirZ
-        let tz2 = (rect.max.z - origin.z) * invDirZ
+        @inline(__always)
+        func clip(_ origin: Double, _ direction: Double, _ low: Double, _ high: Double) -> Bool {
+            if direction == 0 {
+                return origin >= low && origin <= high
+            }
+            let inverse = 1.0 / direction
+            let t1 = (low - origin) * inverse
+            let t2 = (high - origin) * inverse
+            tmin = Swift.max(tmin, Swift.min(t1, t2))
+            tmax = Swift.min(tmax, Swift.max(t1, t2))
+            return true
+        }
 
-        let tmin = Swift.max(
-            Swift.max(Swift.min(tx1, tx2), Swift.min(ty1, ty2)), Swift.min(tz1, tz2))
-        let tmax = Swift.min(
-            Swift.min(Swift.max(tx1, tx2), Swift.max(ty1, ty2)), Swift.max(tz1, tz2))
-
+        guard clip(origin.x, direction.x, lo.x, hi.x),
+              clip(origin.y, direction.y, lo.y, hi.y),
+              clip(origin.z, direction.z, lo.z, hi.z) else { return false }
         return tmax >= 0 && tmin <= tmax
     }
 
     /// Returns a ray that's transformed by the specified pose.
     ///
     /// - Parameter pose: The pose.
-    /// - Returns The transformed ray.
+    /// - Returns: The transformed ray.
     /// - Complexity: O(1)
-    /// This function rotates the ray's direction by the pose's rotation and offsets the ray's origin by the pose's position.
+    ///
+    /// The pose is treated as a rigid transform: the ray's origin and direction are rotated by the pose's
+    /// rotation, and the origin is then offset by the pose's position. `unapplying(_:)` undoes it.
     public func applying(_ pose: Pose3D) -> Ray3D {
-        let newOrigin = origin + Vector3D(pose.position)
+        let newOrigin = pose.rotation.act(Vector3D(origin)) + Vector3D(pose.position)
         let newDirection = pose.rotation.act(direction)
-        return Ray3D(origin: newOrigin, direction: newDirection)
+        return Ray3D(origin: Point3D(newOrigin), direction: newDirection)
     }
 
     /// Applies a pose.
@@ -131,6 +144,8 @@ extension Ray3D: Primitive3D {
     /// - Returns The transformed ray.
     /// - Complexity: O(1)
     ///
+    /// A singular transform has no inverse, so the ray is returned unchanged.
+    ///
     /// This function applies the transform to the ray's origin and direction.
     public func unapplying(_ transform: AffineTransform3D) -> Ray3D {
         guard let inv = transform.inverse else { return self }
@@ -155,6 +170,8 @@ extension Ray3D: Primitive3D {
     /// - Parameter transform: The projective transform.
     /// - Returns The transformed ray.
     /// - Complexity: O(1)
+    ///
+    /// A singular transform has no inverse, so the ray is returned unchanged.
     ///
     /// This function applies the transform to the ray's origin and direction.
     public func unapplying(_ transform: ProjectiveTransform3D) -> Ray3D {
@@ -216,7 +233,10 @@ extension Ray3D: Primitive3D {
 
     /// A ray with infinite origin and direction values.
     public static var infinity: Ray3D {
-        Ray3D(origin: .infinity, direction: Vector3D(x: .infinity, y: .infinity, z: .infinity))
+        var ray = Ray3D()
+        ray.origin = .infinity
+        ray.direction = .infinity
+        return ray
     }
 }
 
@@ -285,9 +305,8 @@ extension Ray3D: CustomStringConvertible {
 // MARK: - Private helpers
 
 private func applyLinear(_ transform: AffineTransform3D, to vector: Vector3D) -> Vector3D {
-    let m = transform.matrix
-    let x = vector.x * m[0][0] + vector.y * m[1][0] + vector.z * m[2][0]
-    let y = vector.x * m[0][1] + vector.y * m[1][1] + vector.z * m[2][1]
-    let z = vector.x * m[0][2] + vector.y * m[1][2] + vector.z * m[2][2]
+    let x = vector.x * transform._m00 + vector.y * transform._m10 + vector.z * transform._m20
+    let y = vector.x * transform._m01 + vector.y * transform._m11 + vector.z * transform._m21
+    let z = vector.x * transform._m02 + vector.y * transform._m12 + vector.z * transform._m22
     return Vector3D(x: x, y: y, z: z)
 }

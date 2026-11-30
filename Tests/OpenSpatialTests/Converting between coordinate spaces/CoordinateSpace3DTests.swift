@@ -12,13 +12,14 @@ private struct TestSpace: CoordinateSpace3D {
     func ancestorFromSpaceTransform() throws -> ProjectiveTransform3D {
         offsetTransform
     }
+}
 
-    func transform(from target: TestSpace) throws -> ProjectiveTransform3D {
-        let selfFromRoot = try _transformToRoot()
-        let targetFromRoot = try target._transformToRoot()
-        guard let inv = selfFromRoot.inverse else { throw Error.noAncestorSpace }
-        return inv * targetFromRoot
-    }
+private func translation(x: Double = 0, y: Double = 0, z: Double = 0) -> ProjectiveTransform3D {
+    ProjectiveTransform3D(AffineTransform3D(translation: Vector3D(x: x, y: y, z: z)))
+}
+
+private func uniformScale(_ factor: Double) -> ProjectiveTransform3D {
+    ProjectiveTransform3D(AffineTransform3D(scale: Size3D(width: factor, height: factor, depth: factor)))
 }
 
 struct CoordinateSpace3DTests {
@@ -78,34 +79,84 @@ struct CoordinateSpace3DTests {
     }
 
     @Test func testConvertValueBetweenChildSpaces() throws {
-        // childA has offset Y+5 from world, childB has offset Y+2 from world.
-        // The point Y=0 in childA sits at Y=5 in world.
-        // From childB's perspective (offset Y+2), that world-Y=5 point is at Y=5-2=3
-        // in childB... BUT the transform is: selfFromRoot⁻¹ * targetFromRoot.
-        // selfFromRoot for childA is the translation +5; its inverse is -5.
-        // targetFromRoot for childB is +2.
-        // Combined: inverse(+5) * (+2) = (-5) + 2 applied to origin = -5+2 = -3.
-        // So converting point(0,0,0) from childA to childB gives y=-3.
-        let offsetA = ProjectiveTransform3D(AffineTransform3D(translation: Vector3D(x: 0, y: 5, z: 0)))
-        let offsetB = ProjectiveTransform3D(AffineTransform3D(translation: Vector3D(x: 0, y: 2, z: 0)))
-        let childA = TestSpace(offsetTransform: offsetA)
-        let childB = TestSpace(offsetTransform: offsetB)
-        let point = Point3D(x: 0, y: 0, z: 0)
-        let result = try childA.convert(value: point, to: childB)
-        #expect(result.y.rounded(toPlaces: 8) == -3.0)
+        // childA sits at Y+5 in world and childB at Y+2.
+        // The origin of childA is at world Y=5, which is Y=5-2=3 in childB coordinates.
+        let childA = TestSpace(offsetTransform: translation(y: 5))
+        let childB = TestSpace(offsetTransform: translation(y: 2))
+        let result = try childA.convert(value: Point3D.zero, to: childB)
+        #expect(result.y.rounded(toPlaces: 8) == 3.0)
     }
 
     @Test func testConvertValueFromChildSpaceToWorld() throws {
-        // world.convert(value: p, from: child) calls child.transform(from: world) applied to p.
-        // child.transform(from: world) = childFromRoot⁻¹ * worldFromRoot
-        //   = inverse(translation(0,0,7)) * identity = translation(0,0,-7)
-        // So point(1,2,3) becomes (1, 2, 3-7) = (1, 2, -4).
-        let offset = ProjectiveTransform3D(AffineTransform3D(translation: Vector3D(x: 0, y: 0, z: 7)))
-        let child = TestSpace(offsetTransform: offset)
+        // The child sits at Z+7 in world, so the child's point (1, 2, 3) is at world (1, 2, 10).
+        let child = TestSpace(offsetTransform: translation(z: 7))
         let world = WorldReferenceCoordinateSpace()
         let point = Point3D(x: 1, y: 2, z: 3)
         let result = try world.convert(value: point, from: child)
-        #expect(result.z.rounded(toPlaces: 8) == -4.0)
+        #expect(result.z.rounded(toPlaces: 8) == 10.0)
+        #expect(result.x.rounded(toPlaces: 8) == 1.0)
+    }
+
+    @Test func testConvertValueToChildSpaceFromWorld() throws {
+        // A world point at Z=10 is at Z=3 in a child that sits at Z+7.
+        let child = TestSpace(offsetTransform: translation(z: 7))
+        let world = WorldReferenceCoordinateSpace()
+        let result = try world.convert(value: Point3D(x: 1, y: 2, z: 10), to: child)
+        #expect(result.z.rounded(toPlaces: 8) == 3.0)
+    }
+
+    // MARK: - Transforms that do not commute (scale and translation)
+
+    @Test func testTransformWithScaleAndTranslationUsesCorrectOrder() throws {
+        // A: coordinates are doubled to reach world. B: coordinates are shifted by +3 to reach world.
+        // The origin of B is at world X=3, which is X=1.5 in A coordinates.
+        let spaceA = TestSpace(offsetTransform: uniformScale(2))
+        let spaceB = TestSpace(offsetTransform: translation(x: 3))
+        let fromB = try spaceA.transform(from: spaceB)
+        #expect(Point3D.zero.applying(fromB).x.rounded(toPlaces: 8) == 1.5)
+        // The point (1, 0, 0) of B is at world X=4, which is X=2 in A coordinates.
+        #expect(Point3D(x: 1, y: 0, z: 0).applying(fromB).x.rounded(toPlaces: 8) == 2.0)
+
+        // The origin of A is at world X=0, which is X=-3 in B coordinates.
+        let fromA = try spaceB.transform(from: spaceA)
+        #expect(Point3D.zero.applying(fromA).x.rounded(toPlaces: 8) == -3.0)
+        // The point (1, 0, 0) of A is at world X=2, which is X=-1 in B coordinates.
+        #expect(Point3D(x: 1, y: 0, z: 0).applying(fromA).x.rounded(toPlaces: 8) == -1.0)
+    }
+
+    @Test func testConvertWithScaleAndTranslationRoundTrips() throws {
+        let rotation = ProjectiveTransform3D(AffineTransform3D(rotation: Rotation3D(angle: .degrees(35), axis: .z)))
+        let spaceA = TestSpace(offsetTransform: rotation * translation(x: 4, y: -2))
+        let spaceB = TestSpace(offsetTransform: uniformScale(3) * translation(y: 5))
+        let point = Point3D(x: 1.5, y: -2.25, z: 0.5)
+
+        let inB = try spaceA.convert(value: point, to: spaceB)
+        let backInA = try spaceA.convert(value: inB, from: spaceB)
+
+        #expect(abs(backInA.x - point.x) < 1e-9)
+        #expect(abs(backInA.y - point.y) < 1e-9)
+        #expect(abs(backInA.z - point.z) < 1e-9)
+    }
+
+    @Test func testConvertToAndFromAgreeWithTransform() throws {
+        let spaceA = TestSpace(offsetTransform: uniformScale(2))
+        let spaceB = TestSpace(offsetTransform: translation(x: 3))
+        let point = Point3D(x: 1, y: 2, z: 3)
+
+        let viaFrom = try spaceA.convert(value: point, from: spaceB)
+        let viaTransform = point.applying(try spaceA.transform(from: spaceB))
+        let viaTo = try spaceB.convert(value: point, to: spaceA)
+
+        #expect(viaFrom == viaTransform)
+        #expect(viaTo == viaTransform)
+    }
+
+    @Test func testConvertRectKeepsVolumeInfo() throws {
+        let child = TestSpace(offsetTransform: translation(x: 10))
+        let rect = Rect3D(origin: Point3D(x: 1, y: 1, z: 0), size: Size3D(width: 2, height: 2, depth: 0))
+        let inWorld = try WorldReferenceCoordinateSpace().convert(value: rect, from: child)
+        #expect(inWorld.min.x.rounded(toPlaces: 8) == 11.0)
+        #expect(inWorld.size.width.rounded(toPlaces: 8) == 2.0)
     }
 
     @Test func testTransformFromSelfIsIdentity() throws {
