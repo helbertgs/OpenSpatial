@@ -11,6 +11,11 @@
 import Foundation
 
 /// A rectangle in a 3D coordinate system.
+///
+/// The size may have negative components. ``min`` and ``max`` always return the smallest and the largest
+/// corner, so ``intersects(_:)``, ``contains(_:)``, ``contains(point:)``, ``intersection(_:)`` and ``union(_:)``
+/// give the same answer as they would for ``standardized``. Equality (`==`) compares `origin` and `size` as stored:
+/// a rectangle with a negative size is not equal to its ``standardized`` form.
 @frozen public struct Rect3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     // MARK: - Creating a 3D rectangle structure
@@ -105,16 +110,42 @@ import Foundation
         ]
     }
 
+    /// Both extreme corners with one addition per axis.
+    @inline(__always)
+    var extents: (min: Point3D, max: Point3D) {
+        let farX = origin.x + size.width
+        let farY = origin.y + size.height
+        let farZ = origin.z + size.depth
+        return (
+            Point3D(x: Swift.min(origin.x, farX), y: Swift.min(origin.y, farY), z: Swift.min(origin.z, farZ)),
+            Point3D(x: Swift.max(origin.x, farX), y: Swift.max(origin.y, farY), z: Swift.max(origin.z, farZ))
+        )
+    }
+
     /// A point that represents the corner of the rectangle with the largest x-, y-, and z-coordinates.
+    ///
+    /// The result is correct even when the size has negative components: it is the largest corner
+    /// of the rectangle, not `origin + size`.
     @inline(__always)
     public var max: Point3D {
-        origin + size
+        Point3D(
+            x: Swift.max(origin.x, origin.x + size.width),
+            y: Swift.max(origin.y, origin.y + size.height),
+            z: Swift.max(origin.z, origin.z + size.depth)
+        )
     }
 
     /// A point that represents the corner of the rectangle with the smallest x-, y-, and z-coordinates.
+    ///
+    /// The result is correct even when the size has negative components: it is the smallest corner
+    /// of the rectangle, not `origin`.
     @inline(__always)
     public var min: Point3D {
-        origin
+        Point3D(
+            x: Swift.min(origin.x, origin.x + size.width),
+            y: Swift.min(origin.y, origin.y + size.height),
+            z: Swift.min(origin.z, origin.z + size.depth)
+        )
     }
 
     /// The origin of the rectangle.
@@ -127,30 +158,56 @@ import Foundation
 
     /// Returns a Boolean value that indicates whether two rectangles intersect.
     ///
+    /// - Note: A ``null`` rectangle never intersects.
     /// - Parameter other: The other rectangle to compare against.
     /// - Returns: A Boolean value that indicates whether the two rectangles intersect.
     /// - Complexity: O(1)
     @inline(__always)
     public func intersects(_ other: Rect3D) -> Bool {
-        !(other.min.x > max.x || other.max.x < min.x || other.min.y > max.y || other.max.y < min.y
-            || other.min.z > max.z || other.max.z < min.z)
+        if isNull || other.isNull { return false }
+        let (lo, hi) = extents
+        let (otherLo, otherHi) = other.extents
+        return !(otherLo.x > hi.x || otherHi.x < lo.x || otherLo.y > hi.y || otherHi.y < lo.y
+            || otherLo.z > hi.z || otherHi.z < lo.z)
     }
 
     /// A Boolean value that indicates whether two or three of the dimensions are zero.
     @inline(__always)
     public var isEmpty: Bool {
-        size.width == 0 || size.height == 0 || size.depth == 0
+        if isNull { return true }
+        var zeroDimensions = 0
+        if size.width == 0 { zeroDimensions += 1 }
+        if size.height == 0 { zeroDimensions += 1 }
+        if size.depth == 0 { zeroDimensions += 1 }
+        return zeroDimensions >= 2
+    }
+
+    /// The rectangle that represents the absence of a rectangle.
+    public static let null = Rect3D(origin: Point3D.infinity, size: Size3D.zero)
+
+    /// A Boolean value that indicates whether this rectangle is ``null``.
+    @inline(__always)
+    public var isNull: Bool {
+        origin == Point3D.infinity && size == Size3D.zero
     }
 
     // MARK: - Creating derived 3D rectangles
 
+    /// The smallest rectangle with integer coordinates that contains this rectangle.
+    ///
+    /// The origin is rounded down and the far corner is rounded up on each axis, so the result always
+    /// contains the original rectangle and has a non-negative size. A ``null`` or non-finite rectangle
+    /// is returned unchanged.
     @inline(__always)
     public var integral: Rect3D {
-        .init(
-            origin: Point3D(x: floor(origin.x), y: floor(origin.y), z: floor(origin.z)),
+        guard isNull == false, isFinite else { return self }
+        let (lo, hi) = extents
+        let newOrigin = Point3D(x: floor(lo.x), y: floor(lo.y), z: floor(lo.z))
+        let far = Point3D(x: ceil(hi.x), y: ceil(hi.y), z: ceil(hi.z))
+        return Rect3D(
+            origin: newOrigin,
             size: Size3D(
-                width: ceil(size.width), height: ceil(size.height), depth: ceil(size.depth)
-            )
+                width: far.x - newOrigin.x, height: far.y - newOrigin.y, depth: far.z - newOrigin.z)
         )
     }
 
@@ -183,14 +240,16 @@ extension Rect3D: ProjectiveTransformable3D {
 
     /// Returns a transformed copy of the rectangle.
     ///
-    /// Applies the transform to the origin and preserves the size.
+    /// Returns the normalized axis-aligned bounding box of the eight transformed corners
+    /// (the perspective divide is applied to each corner).
     ///
     /// - Parameter transform: A projective transform to apply.
     /// - Returns: The transformed rectangle.
     /// - Complexity: O(1)
     @inline(__always)
     public func applying(_ transform: ProjectiveTransform3D) -> Rect3D {
-        Rect3D(origin: origin.applying(transform), size: size)
+        guard isNull == false, isFinite else { return self }
+        return Rect3D.boundingBox(of: self) { $0.applying(transform) }
     }
 }
 
@@ -203,7 +262,6 @@ extension Rect3D: Shearable3D {
     /// - Parameter shear: The axis and shear factors.
     /// - Returns: The sheared rectangle.
     public func sheared(_ shear: AxisWithFactors) -> Rect3D {
-        let corners = cornerPoints
         func shearPoint(_ p: Point3D) -> Point3D {
             switch shear {
             case .xAxis(let ky, let kz):
@@ -214,17 +272,7 @@ extension Rect3D: Shearable3D {
                 return Point3D(x: p.x, y: p.y, z: p.z + kx * p.x + ky * p.y)
             }
         }
-        let sheared = corners.map(shearPoint)
-        let minX = sheared.min(by: { $0.x < $1.x })!.x
-        let minY = sheared.min(by: { $0.y < $1.y })!.y
-        let minZ = sheared.min(by: { $0.z < $1.z })!.z
-        let maxX = sheared.max(by: { $0.x < $1.x })!.x
-        let maxY = sheared.max(by: { $0.y < $1.y })!.y
-        let maxZ = sheared.max(by: { $0.z < $1.z })!.z
-        return Rect3D(
-            origin: Point3D(x: minX, y: minY, z: minZ),
-            size: Size3D(width: maxX - minX, height: maxY - minY, depth: maxZ - minZ)
-        )
+        return Rect3D.boundingBox(of: self, transforming: shearPoint)
     }
 }
 
@@ -278,7 +326,35 @@ extension Rect3D: Primitive3D {
     /// - Complexity: O(1)
     @inline(__always)
     public func applying(_ transform: AffineTransform3D) -> Rect3D {
-        .init(origin: origin.applying(transform), size: size.applying(transform))
+        guard isNull == false, isFinite else { return self }
+        return Rect3D.boundingBox(of: self) { $0.applying(transform) }
+    }
+
+    @inline(__always)
+    static func boundingBox(of rect: Rect3D, transforming map: (Point3D) -> Point3D) -> Rect3D {
+        let low = rect.min
+        let high = rect.max
+        var minimum = Point3D(x: Double.infinity, y: Double.infinity, z: Double.infinity)
+        var maximum = Point3D(x: -Double.infinity, y: -Double.infinity, z: -Double.infinity)
+        for cornerIndex in 0..<8 {
+            let corner = map(Point3D(
+                x: cornerIndex & 1 == 0 ? low.x : high.x,
+                y: cornerIndex & 2 == 0 ? low.y : high.y,
+                z: cornerIndex & 4 == 0 ? low.z : high.z
+            ))
+            minimum = Point3D(
+                x: Swift.min(minimum.x, corner.x), y: Swift.min(minimum.y, corner.y),
+                z: Swift.min(minimum.z, corner.z))
+            maximum = Point3D(
+                x: Swift.max(maximum.x, corner.x), y: Swift.max(maximum.y, corner.y),
+                z: Swift.max(maximum.z, corner.z))
+        }
+        return Rect3D(
+            origin: minimum,
+            size: Size3D(
+                width: maximum.x - minimum.x, height: maximum.y - minimum.y,
+                depth: maximum.z - minimum.z)
+        )
     }
 }
 
@@ -331,13 +407,17 @@ extension Rect3D: Volumetric {
 
     /// Returns a Boolean value that indicates whether the entity contains the specified volumetric entity.
     ///
+    /// - Note: A ``null`` rectangle contains nothing.
     /// - Parameter other: The volumetric entity that the function compares against.
     /// - Returns: A Boolean value that indicates whether the entity contains the specified volumetric entity
     /// - Complexity: O(1)
     @inline(__always)
     public func contains(_ other: Rect3D) -> Bool {
-        other.min.x >= min.x && other.max.x <= max.x && other.min.y >= min.y && other.max.y <= max.y
-            && other.min.z >= min.z && other.max.z <= max.z
+        if isNull || other.isNull { return false }
+        let (lo, hi) = extents
+        let (otherLo, otherHi) = other.extents
+        return otherLo.x >= lo.x && otherHi.x <= hi.x && otherLo.y >= lo.y && otherHi.y <= hi.y
+            && otherLo.z >= lo.z && otherHi.z <= hi.z
     }
 
     /// Returns a Boolean value that indicates whether this volume contains the specified point.
@@ -347,52 +427,55 @@ extension Rect3D: Volumetric {
     /// - Complexity: O(1)
     @inline(__always)
     public func contains(point: Point3D) -> Bool {
-        point.x >= min.x && point.x <= max.x && point.y >= min.y && point.y <= max.y
-            && point.z >= min.z
-            && point.z <= max.z
+        let (lo, hi) = extents
+        return point.x >= lo.x && point.x <= hi.x && point.y >= lo.y && point.y <= hi.y
+            && point.z >= lo.z && point.z <= hi.z
     }
 
     /// Returns the intersection of this primitive and the specified primitive.
     ///
+    /// - Note: Intersecting with ``null`` returns `nil`.
     /// - Parameter other: The rectangle to intersect with.
     /// - Returns: The intersection of this primitive and the specified primitive, or `nil` if they do not intersect.
     /// - Complexity: O(1)
     @inline(__always)
     public func intersection(_ other: Rect3D) -> Rect3D? {
+        if isNull || other.isNull { return nil }
+        let (lo, hi) = extents
+        let (otherLo, otherHi) = other.extents
         let newMin = Point3D(
-            x: Swift.max(min.x, other.min.x), y: Swift.max(min.y, other.min.y),
-            z: Swift.max(min.z, other.min.z))
+            x: Swift.max(lo.x, otherLo.x), y: Swift.max(lo.y, otherLo.y), z: Swift.max(lo.z, otherLo.z))
         let newMax = Point3D(
-            x: Swift.min(max.x, other.max.x), y: Swift.min(max.y, other.max.y),
-            z: Swift.min(max.z, other.max.z))
-
-        if newMin.x <= newMax.x && newMin.y <= newMax.y && newMin.z <= newMax.z {
-            return Rect3D(
-                origin: newMin,
-                size: Size3D(
-                    width: newMax.x - newMin.x, height: newMax.y - newMin.y,
-                    depth: newMax.z - newMin.z))
-        } else {
-            return nil
-        }
+            x: Swift.min(hi.x, otherHi.x), y: Swift.min(hi.y, otherHi.y), z: Swift.min(hi.z, otherHi.z))
+        guard newMin.x <= newMax.x, newMin.y <= newMax.y, newMin.z <= newMax.z else { return nil }
+        return Rect3D(
+            origin: newMin,
+            size: Size3D(
+                width: newMax.x - newMin.x, height: newMax.y - newMin.y, depth: newMax.z - newMin.z)
+        )
     }
 
     /// Returns the union of this rectangle and the specified rectangle.
     ///
+    /// - Note: ``null`` is the neutral element.
     /// - Parameter other: The rectangle to union with.
     /// - Returns: The union of this rectangle and the specified rectangle.
     /// - Complexity: O(1)
     @inline(__always)
     public func union(_ other: Rect3D) -> Rect3D {
+        if isNull { return other }
+        if other.isNull { return self }
+        let (lo, hi) = extents
+        let (otherLo, otherHi) = other.extents
         let newOrigin = Point3D(
-            x: Swift.min(min.x, other.min.x), y: Swift.min(min.y, other.min.y),
-            z: Swift.min(min.z, other.min.z))
+            x: Swift.min(lo.x, otherLo.x), y: Swift.min(lo.y, otherLo.y), z: Swift.min(lo.z, otherLo.z))
         let newMax = Point3D(
-            x: Swift.max(max.x, other.max.x), y: Swift.max(max.y, other.max.y),
-            z: Swift.max(max.z, other.max.z))
-        let newSize = Size3D(
-            width: newMax.x - newOrigin.x, height: newMax.y - newOrigin.y,
-            depth: newMax.z - newOrigin.z)
-        return Rect3D(origin: newOrigin, size: newSize)
+            x: Swift.max(hi.x, otherHi.x), y: Swift.max(hi.y, otherHi.y), z: Swift.max(hi.z, otherHi.z))
+        return Rect3D(
+            origin: newOrigin,
+            size: Size3D(
+                width: newMax.x - newOrigin.x, height: newMax.y - newOrigin.y,
+                depth: newMax.z - newOrigin.z)
+        )
     }
 }

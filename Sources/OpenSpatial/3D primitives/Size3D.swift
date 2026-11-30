@@ -81,7 +81,7 @@ import Foundation
             case 1: return height
             case 2: return depth
             default:
-                throw Error.outOfRage
+                throw Error.outOfRange
             }
         }
     }
@@ -245,9 +245,9 @@ extension Size3D: Primitive3D {
     /// - Complexity: O(1)
     public func applying(_ transform: AffineTransform3D) -> Size3D {
         Size3D(
-            width: width * transform[0, 0],
-            height: height * transform[1, 1],
-            depth: depth * transform[2, 2]
+            width: width * transform._m00 + height * transform._m10 + depth * transform._m20,
+            height: width * transform._m01 + height * transform._m11 + depth * transform._m21,
+            depth: width * transform._m02 + height * transform._m12 + depth * transform._m22
         )
     }
 }

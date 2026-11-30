@@ -137,7 +137,10 @@ extension ScaledPose3D {
     /// the function returns `nil`. If the specified  ``AffineTransform3D`` doesn't have uniform
     /// scale, the function returns `nil`.
     public init?(transform: AffineTransform3D) {
-        self.init(transform.matrix)
+        guard let (position, rotation, scale) = decomposeSRT({ transform[$0, $1] }) else { return nil }
+        self.position = position
+        self.rotation = rotation
+        self.scale = scale
     }
 
     /// Creates a pose with with a position, rotation, and scale that are defined by a projective transform.
@@ -150,7 +153,10 @@ extension ScaledPose3D {
     /// the function returns `nil`.  If the specified  ``ProjectiveTransform3D`` doesn't have uniform
     /// scale, the function returns `nil`.
     public init?(transform: ProjectiveTransform3D) {
-        self.init(transform.matrix)
+        guard let (position, rotation, scale) = decomposeSRT({ transform[$0, $1] }) else { return nil }
+        self.position = position
+        self.rotation = rotation
+        self.scale = scale
     }
 
     /// Creates a scaled pose with the specified double-precision 4 x 4 matrix
@@ -272,6 +278,9 @@ extension ScaledPose3D: Rotatable3D {
 
     /// Returns a pose with a rotation that's rotated by the specified rotation.
     ///
+    /// The position and scale do not change. The rotation is applied in the pose's own frame, before the
+    /// pose's rotation: the new rotation is `rotation * other`.
+    ///
     /// - Parameter rotation: The rotation.
     /// - Returns A scaled pose with a rotation that's rotated by the specified rotation.
     /// - Complexity: O(1)
@@ -356,16 +365,17 @@ extension ScaledPose3D: CustomStringConvertible {
 
 // MARK: - Private helpers
 
-/// Decomposes a 4×4 column-major SRT matrix into position, rotation, and uniform scale.
-/// Returns nil if the matrix doesn't represent a uniform-scale SRT transform.
-internal func decomposeSRT(_ m: [[Double]]) -> (
+/// Decomposes a 4×4 SRT matrix given as an element reader (`element(row, column)`) into position,
+/// rotation, and uniform scale, without building an intermediate matrix.
+/// Returns nil if the matrix doesn't represent a uniform, positive-scale rotate-and-translate transform
+/// (its 3×3 block must be orthogonal up to the scale and must not reverse orientation).
+@inline(__always)
+internal func decomposeSRT(_ element: (Int, Int) -> Double) -> (
     position: Point3D, rotation: Rotation3D, scale: Double
 )? {
-    guard m.count == 4 && m.allSatisfy({ $0.count == 4 }) else { return nil }
-
-    let col0 = Vector3D(x: m[0][0], y: m[0][1], z: m[0][2])
-    let col1 = Vector3D(x: m[1][0], y: m[1][1], z: m[1][2])
-    let col2 = Vector3D(x: m[2][0], y: m[2][1], z: m[2][2])
+    let col0 = Vector3D(x: element(0, 0), y: element(0, 1), z: element(0, 2))
+    let col1 = Vector3D(x: element(1, 0), y: element(1, 1), z: element(1, 2))
+    let col2 = Vector3D(x: element(2, 0), y: element(2, 1), z: element(2, 2))
 
     let sx = col0.length
     let sy = col1.length
@@ -379,50 +389,64 @@ internal func decomposeSRT(_ m: [[Double]]) -> (
     guard scale > 0 else { return nil }
 
     let invScale = 1.0 / scale
-    let rotMatrix = [
-        [col0.x * invScale, col0.y * invScale, col0.z * invScale, 0.0],
-        [col1.x * invScale, col1.y * invScale, col1.z * invScale, 0.0],
-        [col2.x * invScale, col2.y * invScale, col2.z * invScale, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    let r00 = col0.x * invScale, r01 = col0.y * invScale, r02 = col0.z * invScale
+    let r10 = col1.x * invScale, r11 = col1.y * invScale, r12 = col1.z * invScale
+    let r20 = col2.x * invScale, r21 = col2.y * invScale, r22 = col2.z * invScale
 
-    let trace = rotMatrix[0][0] + rotMatrix[1][1] + rotMatrix[2][2]
+    let orthogonalityTolerance = 1e-6
+    guard abs(r00 * r10 + r01 * r11 + r02 * r12) <= orthogonalityTolerance,
+        abs(r00 * r20 + r01 * r21 + r02 * r22) <= orthogonalityTolerance,
+        abs(r10 * r20 + r11 * r21 + r12 * r22) <= orthogonalityTolerance
+    else { return nil }
+    let determinant = r00 * (r11 * r22 - r12 * r21) - r01 * (r10 * r22 - r12 * r20) + r02 * (r10 * r21 - r11 * r20)
+    guard determinant > 0 else { return nil }
+
+    let trace = r00 + r11 + r22
     let q: Quaternion3D
     if trace > 0 {
         let s = 0.5 / Foundation.sqrt(trace + 1.0)
         q = Quaternion3D(
-            x: (rotMatrix[1][2] - rotMatrix[2][1]) * s,
-            y: (rotMatrix[2][0] - rotMatrix[0][2]) * s,
-            z: (rotMatrix[0][1] - rotMatrix[1][0]) * s,
+            x: (r12 - r21) * s,
+            y: (r20 - r02) * s,
+            z: (r01 - r10) * s,
             w: 0.25 / s
         )
-    } else if rotMatrix[0][0] > rotMatrix[1][1] && rotMatrix[0][0] > rotMatrix[2][2] {
-        let s = 2.0 * Foundation.sqrt(1.0 + rotMatrix[0][0] - rotMatrix[1][1] - rotMatrix[2][2])
+    } else if r00 > r11 && r00 > r22 {
+        let s = 2.0 * Foundation.sqrt(1.0 + r00 - r11 - r22)
         q = Quaternion3D(
             x: 0.25 * s,
-            y: (rotMatrix[0][1] + rotMatrix[1][0]) / s,
-            z: (rotMatrix[2][0] + rotMatrix[0][2]) / s,
-            w: (rotMatrix[1][2] - rotMatrix[2][1]) / s
+            y: (r01 + r10) / s,
+            z: (r20 + r02) / s,
+            w: (r12 - r21) / s
         )
-    } else if rotMatrix[1][1] > rotMatrix[2][2] {
-        let s = 2.0 * Foundation.sqrt(1.0 + rotMatrix[1][1] - rotMatrix[0][0] - rotMatrix[2][2])
+    } else if r11 > r22 {
+        let s = 2.0 * Foundation.sqrt(1.0 + r11 - r00 - r22)
         q = Quaternion3D(
-            x: (rotMatrix[0][1] + rotMatrix[1][0]) / s,
+            x: (r01 + r10) / s,
             y: 0.25 * s,
-            z: (rotMatrix[1][2] + rotMatrix[2][1]) / s,
-            w: (rotMatrix[2][0] - rotMatrix[0][2]) / s
+            z: (r12 + r21) / s,
+            w: (r20 - r02) / s
         )
     } else {
-        let s = 2.0 * Foundation.sqrt(1.0 + rotMatrix[2][2] - rotMatrix[0][0] - rotMatrix[1][1])
+        let s = 2.0 * Foundation.sqrt(1.0 + r22 - r00 - r11)
         q = Quaternion3D(
-            x: (rotMatrix[2][0] + rotMatrix[0][2]) / s,
-            y: (rotMatrix[1][2] + rotMatrix[2][1]) / s,
+            x: (r20 + r02) / s,
+            y: (r12 + r21) / s,
             z: 0.25 * s,
-            w: (rotMatrix[0][1] - rotMatrix[1][0]) / s
+            w: (r01 - r10) / s
         )
     }
 
-    let position = Point3D(x: m[3][0], y: m[3][1], z: m[3][2])
+    let position = Point3D(x: element(3, 0), y: element(3, 1), z: element(3, 2))
     let rotation = Rotation3D(quaternion: q)
     return (position, rotation, scale)
+}
+
+/// Decomposes a 4×4 SRT matrix into position, rotation, and uniform scale.
+/// Returns nil if the matrix isn't 4×4 or doesn't represent a uniform-scale SRT transform.
+internal func decomposeSRT(_ m: [[Double]]) -> (
+    position: Point3D, rotation: Rotation3D, scale: Double
+)? {
+    guard m.count == 4 && m.allSatisfy({ $0.count == 4 }) else { return nil }
+    return decomposeSRT({ m[$0][$1] })
 }

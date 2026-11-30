@@ -83,7 +83,7 @@ import Foundation
             case 1: return y
             case 2: return z
             default:
-                throw Error.outOfRage
+                throw Error.outOfRange
             }
         }
     }
@@ -167,18 +167,22 @@ import Foundation
         return Vector3D(x: other.x * scalar, y: other.y * scalar, z: other.z * scalar)
     }
 
-    /// Returns the reflection direction of the incident vector and a specified unit normal vector.
+    /// Returns the reflection of the incident vector about the plane whose normal is specified.
     ///
-    /// - Parameter normal: The unit normal vector.
+    /// The normal does not need to be a unit vector; it is normalized first. A zero normal leaves the
+    /// vector unchanged.
+    ///
+    /// - Parameter normal: The normal vector of the reflecting plane.
     /// - Returns: The reflected vector.
     /// - Complexity: O(1)
     @inline(__always)
     public func reflected(_ normal: Vector3D) -> Vector3D {
-        let dotProduct = self.dot(normal)
+        let n = normal.normalized
+        let twiceDot = 2 * self.dot(n)
         return Vector3D(
-            x: self.x - 2 * dotProduct * normal.x,
-            y: self.y - 2 * dotProduct * normal.y,
-            z: self.z - 2 * dotProduct * normal.z
+            x: self.x - twiceDot * n.x,
+            y: self.y - twiceDot * n.y,
+            z: self.z - twiceDot * n.z
         )
     }
 
@@ -446,14 +450,11 @@ extension Vector3D: Primitive3D {
     /// - Complexity: O(1)
     public func applying(_ transform: AffineTransform3D) -> Vector3D {
         let newX =
-            x * transform.matrix[0][0] + y * transform.matrix[1][0] + z * transform.matrix[2][0]
-            + transform.matrix[3][0]
+            x * transform._m00 + y * transform._m10 + z * transform._m20
         let newY =
-            x * transform.matrix[0][1] + y * transform.matrix[1][1] + z * transform.matrix[2][1]
-            + transform.matrix[3][1]
+            x * transform._m01 + y * transform._m11 + z * transform._m21
         let newZ =
-            x * transform.matrix[0][2] + y * transform.matrix[1][2] + z * transform.matrix[2][2]
-            + transform.matrix[3][2]
+            x * transform._m02 + y * transform._m12 + z * transform._m22
         return Vector3D(x: newX, y: newY, z: newZ)
     }
 }
@@ -493,9 +494,17 @@ extension Vector3D: Rotatable3D {
     /// - Returns: A new rotated entity.
     /// - Complexity: O(1)
     public func rotated(by quaternion: Quaternion3D) -> Vector3D {
-        let q = quaternion.normalized
-        // Optimised sandwich product v' = q * v * q⁻¹ via the cross-product form
-        // t = 2 * (q.xyz × v), v' = v + q.w * t + (q.xyz × t)
+        rotated(byUnit: quaternion.normalized)
+    }
+
+    /// Rotates the vector by a quaternion that is already normalized, which skips the square root
+    /// and the division that normalizing would cost.
+    ///
+    /// - Parameter q: A unit quaternion.
+    /// - Returns: The rotated vector.
+    /// - Complexity: O(1)
+    @inline(__always)
+    func rotated(byUnit q: Quaternion3D) -> Vector3D {
         let tx = 2.0 * (q.y * z - q.z * y)
         let ty = 2.0 * (q.z * x - q.x * z)
         let tz = 2.0 * (q.x * y - q.y * x)
@@ -530,11 +539,10 @@ extension Vector3D: ProjectiveTransformable3D {
     /// - Returns: The transformed vector.
     /// - Complexity: O(1)
     public func applying(_ transform: ProjectiveTransform3D) -> Vector3D {
-        let m = transform.matrix
-        let tx = m[0][0] * x + m[1][0] * y + m[2][0] * z
-        let ty = m[0][1] * x + m[1][1] * y + m[2][1] * z
-        let tz = m[0][2] * x + m[1][2] * y + m[2][2] * z
-        let tw = m[0][3] * x + m[1][3] * y + m[2][3] * z
+        let tx = transform._m00 * x + transform._m10 * y + transform._m20 * z
+        let ty = transform._m01 * x + transform._m11 * y + transform._m21 * z
+        let tz = transform._m02 * x + transform._m12 * y + transform._m22 * z
+        let tw = transform._m03 * x + transform._m13 * y + transform._m23 * z
         guard tw != 0 else { return Vector3D(x: tx, y: ty, z: tz) }
         return Vector3D(x: tx / tw, y: ty / tw, z: tz / tw)
     }

@@ -108,7 +108,7 @@ public struct Point3D: Copyable, Codable, Equatable, Hashable, Sendable {
             case 1: return y
             case 2: return z
             default:
-                throw Error.outOfRage
+                throw Error.outOfRange
             }
         }
     }
@@ -198,10 +198,7 @@ extension Point3D: AdditiveArithmetic {
     /// - Complexity: O(1)
     @inline(__always)
     public static func * (lhs: AffineTransform3D, rhs: Point3D) -> Point3D {
-        let x = lhs[0, 0] * rhs.x + lhs[1, 0] * rhs.y + lhs[2, 0] * rhs.z + lhs[3, 0]
-        let y = lhs[0, 1] * rhs.x + lhs[1, 1] * rhs.y + lhs[2, 1] * rhs.z + lhs[3, 1]
-        let z = lhs[0, 2] * rhs.x + lhs[1, 2] * rhs.y + lhs[2, 2] * rhs.z + lhs[3, 2]
-        return Point3D(x: x, y: y, z: z)
+        rhs.applying(lhs)
     }
 
     /// Multiplies a point and a double-precision value, and stores the result in the left-hand-side variable.
@@ -401,14 +398,14 @@ extension Point3D: Primitive3D {
     /// - Complexity: O(1)
     public func applying(_ transform: AffineTransform3D) -> Point3D {
         let newX =
-            x * transform.matrix[0][0] + y * transform.matrix[1][0] + z * transform.matrix[2][0]
-            + transform.matrix[3][0]
+            x * transform._m00 + y * transform._m10 + z * transform._m20
+            + transform._m30
         let newY =
-            x * transform.matrix[0][1] + y * transform.matrix[1][1] + z * transform.matrix[2][1]
-            + transform.matrix[3][1]
+            x * transform._m01 + y * transform._m11 + z * transform._m21
+            + transform._m31
         let newZ =
-            x * transform.matrix[0][2] + y * transform.matrix[1][2] + z * transform.matrix[2][2]
-            + transform.matrix[3][2]
+            x * transform._m02 + y * transform._m12 + z * transform._m22
+            + transform._m32
         return Point3D(x: newX, y: newY, z: newZ)
     }
 }
@@ -475,11 +472,10 @@ extension Point3D: ProjectiveTransformable3D {
     /// - Complexity: O(1)
     @inline(__always)
     public func applying(_ transform: ProjectiveTransform3D) -> Point3D {
-        let m = transform.matrix
-        let tx = m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0]
-        let ty = m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1]
-        let tz = m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2]
-        let tw = m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3]
+        let tx = transform._m00 * x + transform._m10 * y + transform._m20 * z + transform._m30
+        let ty = transform._m01 * x + transform._m11 * y + transform._m21 * z + transform._m31
+        let tz = transform._m02 * x + transform._m12 * y + transform._m22 * z + transform._m32
+        let tw = transform._m03 * x + transform._m13 * y + transform._m23 * z + transform._m33
         guard tw != 0 else { return Point3D(x: tx, y: ty, z: tz) }
         return Point3D(x: tx / tw, y: ty / tw, z: tz / tw)
     }
@@ -506,28 +502,25 @@ extension Point3D: Rotatable3D {
 
     // MARK: - Instance methods
 
-    /// Returns a new entity rotated by the specified quaternion.
+    /// Returns a new point rotated about the origin by the specified quaternion.
+    ///
+    /// The quaternion is normalized first, so its length does not scale the result.
     ///
     /// - Parameter quaternion: A quaternion that defines the rotation.
-    /// - Returns: A new rotated entity.
+    /// - Returns: A new rotated point.
     /// - Complexity: O(1)
     @inline(__always)
     public func rotated(by quaternion: Quaternion3D) -> Point3D {
-        let qx = quaternion.x
-        let qy = quaternion.y
-        let qz = quaternion.z
-        let qw = quaternion.w
+        Point3D(Vector3D(self).rotated(by: quaternion))
+    }
 
-        // Calculate the rotated coordinates
-        let ix = qw * x + qy * z - qz * y
-        let iy = qw * y + qz * x - qx * z
-        let iz = qw * z + qx * y - qy * x
-        let iw = -qx * x - qy * y - qz * z
-
-        let rx = ix * qw + iw * -qx + iy * -qz - iz * -qy
-        let ry = iy * qw + iw * -qy + iz * -qx - ix * -qz
-        let rz = iz * qw + iw * -qz + ix * -qy - iy * -qx
-
-        return Point3D(x: rx, y: ry, z: rz)
+    /// Rotates the point by a quaternion that is already normalized.
+    ///
+    /// - Parameter q: A unit quaternion.
+    /// - Returns: The rotated point.
+    /// - Complexity: O(1)
+    @inline(__always)
+    func rotated(byUnit q: Quaternion3D) -> Point3D {
+        Point3D(Vector3D(self).rotated(byUnit: q))
     }
 }

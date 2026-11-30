@@ -46,31 +46,37 @@ public struct Quaternion3D: Copyable, Codable, Equatable, Hashable, Sendable {
 
     /// Creates a new quaternion structure from the specified Euler angles.
     ///
-    /// - Parameter eulerAngles: The Euler angles of the quaternion.
-    public init(_ angles: EulerAngles, order: EulerAngles.Order = .xyz) {
-        let x = angles.x.radians
-        let y = angles.y.radians
-        let z = angles.z.radians
-
-        let cx = Foundation.cos(x)
-        let cy = Foundation.cos(y)
-        let cz = Foundation.cos(z)
-        let sx = Foundation.sin(x)
-        let sy = Foundation.sin(y)
-        let sz = Foundation.sin(z)
-
-        switch order {
+    /// The rotation is the composition of three rotations about the fixed `x`, `y` and `z` axes,
+    /// each by the angle stored in `angles` (counterclockwise when looking against the axis):
+    ///
+    /// - ``EulerAngles/Order/xyz``: rotates about `x` first, then `y`, then `z`.
+    /// - ``EulerAngles/Order/zxy``: rotates about `z` first, then `x`, then `y`.
+    ///
+    /// - Parameters:
+    ///   - angles: The Euler angles of the quaternion.
+    ///   - order: The order to use instead of `angles.order`. The default, `nil`, uses `angles.order`.
+    public init(_ angles: EulerAngles, order: EulerAngles.Order? = nil) {
+        let hx = angles.x.radians * 0.5
+        let hy = angles.y.radians * 0.5
+        let hz = angles.z.radians * 0.5
+        let cx = Foundation.cos(hx)
+        let cy = Foundation.cos(hy)
+        let cz = Foundation.cos(hz)
+        let sx = Foundation.sin(hx)
+        let sy = Foundation.sin(hy)
+        let sz = Foundation.sin(hz)
+        switch order ?? angles.order {
         case .xyz:
-            self.init(
-                x: sx * cy * cz + cx * sy * sz,
-                y: cx * sy * cz - sx * cy * sz,
-                z: cx * cy * sz + sx * sy * cz,
-                w: cx * cy * cz - sx * sy * sz
-            )
-        case .zxy:
             self.init(
                 x: sx * cy * cz - cx * sy * sz,
                 y: cx * sy * cz + sx * cy * sz,
+                z: cx * cy * sz - sx * sy * cz,
+                w: cx * cy * cz + sx * sy * sz
+            )
+        case .zxy:
+            self.init(
+                x: sx * cy * cz + cx * sy * sz,
+                y: cx * sy * cz - sx * cy * sz,
                 z: cx * cy * sz - sx * sy * cz,
                 w: cx * cy * cz + sx * sy * sz
             )
@@ -99,7 +105,7 @@ public struct Quaternion3D: Copyable, Codable, Equatable, Hashable, Sendable {
             case 2: return z
             case 3: return w
             default:
-                throw Error.outOfRage
+                throw Error.outOfRange
             }
         }
     }
@@ -118,7 +124,6 @@ public struct Quaternion3D: Copyable, Codable, Equatable, Hashable, Sendable {
             return
         }
         if dot <= -1.0 {
-            // 180-degree rotation: find an orthogonal axis
             let ortho =
                 abs(a.x) < 0.9
                 ? Vector3D(x: 0, y: -a.z, z: a.y).normalized
@@ -127,9 +132,9 @@ public struct Quaternion3D: Copyable, Codable, Equatable, Hashable, Sendable {
             return
         }
         let c = a.cross(b)
-        self.init(x: c.x, y: c.y, z: c.z, w: 1.0 + dot)
-        let norm = self.normalized
-        self.init(x: norm.x, y: norm.y, z: norm.z, w: norm.w)
+        let w = 1.0 + dot
+        let inverseLength = 1.0 / Foundation.sqrt(c.x * c.x + c.y * c.y + c.z * c.z + w * w)
+        self.init(x: c.x * inverseLength, y: c.y * inverseLength, z: c.z * inverseLength, w: w * inverseLength)
     }
 
     // MARK: - Checking characteristics
@@ -162,32 +167,63 @@ public struct Quaternion3D: Copyable, Codable, Equatable, Hashable, Sendable {
         vector.rotated(by: self)
     }
 
-    /// The Euler angles of the quaternion.
+    /// The Euler angles of the quaternion in the ``EulerAngles/Order/xyz`` order.
+    ///
+    /// Rotating about `x` by `angles.x`, then `y` by `angles.y`, then `z` by `angles.z` reproduces
+    /// this rotation. The `y` angle is in `-π/2...π/2`. At the poles of that range (gimbal lock) the
+    /// `z` angle is reported as zero and the `x` angle carries the whole rotation.
     public var eulerAngles: EulerAngles {
+        eulerAngles(order: .xyz)
+    }
+
+    /// The Euler angles of the quaternion in the requested order.
+    ///
+    /// Building a rotation from the result with the same order reproduces this rotation.
+    /// At gimbal lock one of the three angles is arbitrary and is reported as zero.
+    ///
+    /// - Parameter order: The order of the rotations.
+    /// - Returns: The Euler angles.
+    public func eulerAngles(order: EulerAngles.Order) -> EulerAngles {
         let q = self.normalized
+        let r00 = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+        let r01 = 2.0 * (q.x * q.y - q.w * q.z)
+        let r02 = 2.0 * (q.x * q.z + q.w * q.y)
+        let r10 = 2.0 * (q.x * q.y + q.w * q.z)
+        let r11 = 1.0 - 2.0 * (q.x * q.x + q.z * q.z)
+        let r12 = 2.0 * (q.y * q.z - q.w * q.x)
+        let r20 = 2.0 * (q.x * q.z - q.w * q.y)
+        let r21 = 2.0 * (q.y * q.z + q.w * q.x)
+        let r22 = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+        let gimbal = 1.0 - 1e-12
 
-        let sinp = 2.0 * (q.w * q.x + q.y * q.z)
-        let cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
-        let pitch = atan2(sinp, cosp)
-
-        let siny = 2.0 * (q.w * q.y - q.z * q.x)
-        let yaw: Double
-        if abs(siny) >= 1 {
-            yaw = siny > 0 ? Double.pi / 2 : -Double.pi / 2
-        } else {
-            yaw = asin(siny)
+        switch order {
+        case .xyz:
+            let sinY = -r20
+            if abs(sinY) >= gimbal {
+                let y = sinY > 0 ? Double.pi / 2 : -Double.pi / 2
+                let x = Foundation.atan2(sinY * r01, r11)
+                return .init(x: .init(radians: x), y: .init(radians: y), z: .init(radians: 0), order: .xyz)
+            }
+            return .init(
+                x: .init(radians: Foundation.atan2(r21, r22)),
+                y: .init(radians: Foundation.asin(sinY)),
+                z: .init(radians: Foundation.atan2(r10, r00)),
+                order: .xyz
+            )
+        case .zxy:
+            let sinX = -r12
+            if abs(sinX) >= gimbal {
+                let x = sinX > 0 ? Double.pi / 2 : -Double.pi / 2
+                let y = Foundation.atan2(-r20, r00)
+                return .init(x: .init(radians: x), y: .init(radians: y), z: .init(radians: 0), order: .zxy)
+            }
+            return .init(
+                x: .init(radians: Foundation.asin(sinX)),
+                y: .init(radians: Foundation.atan2(r02, r22)),
+                z: .init(radians: Foundation.atan2(r10, r11)),
+                order: .zxy
+            )
         }
-
-        let sinr = 2.0 * (q.w * q.z + q.x * q.y)
-        let cosr = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
-        let roll = atan2(sinr, cosr)
-
-        return .init(
-            x: .init(radians: pitch),
-            y: .init(radians: yaw),
-            z: .init(radians: roll),
-            order: .xyz
-        )
     }
 
     /// The squared length of the quaternion.
@@ -302,30 +338,17 @@ extension Quaternion3D: Primitive3D {
         .init(x: 0, y: 0, z: 0, w: 0)
     }
 
-    /// Returns a new quaternion created by applying an affine transform.
+    /// Returns the quaternion after the rotation component of an affine transform is applied to it.
+    ///
+    /// Think of the quaternion as an orientation: the result first orients like `self` and is then
+    /// rotated by `transform.rotation`, so it equals `transform.rotation.quaternion * self`.
+    /// Scale and translation do not change an orientation and are ignored.
     ///
     /// - Parameter transform: The affine transform to apply.
-    /// - Returns: A new quaternion created by applying the affine transform.
+    /// - Returns: The rotated quaternion.
     /// - Complexity: O(1)
     public func applying(_ transform: AffineTransform3D) -> Quaternion3D {
-        let w =
-            0.5
-            * Foundation.sqrt(
-                1 + transform.matrix[0][0] + transform.matrix[1][1] + transform.matrix[2][2])
-        let x =
-            0.5
-            * Foundation.sqrt(
-                1 + transform.matrix[0][0] - transform.matrix[1][1] - transform.matrix[2][2])
-        let y =
-            0.5
-            * Foundation.sqrt(
-                1 + transform.matrix[1][1] - transform.matrix[0][0] - transform.matrix[2][2])
-        let z =
-            0.5
-            * Foundation.sqrt(
-                1 + transform.matrix[2][2] - transform.matrix[0][0] - transform.matrix[1][1])
-
-        return Quaternion3D(x: x, y: y, z: z, w: w)
+        transform.rotation.quaternion * self
     }
 
     // MARK: - Transforing 3D Rotations structure

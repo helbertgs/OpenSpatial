@@ -76,12 +76,16 @@ public struct Pose3D: Codable, Equatable, Hashable, Sendable {
 
     /// Returns a new pose with the specified affine transform applied.
     ///
+    /// Think of the pose as a frame that is placed first and then moved by `transform`: the position goes
+    /// through the transform (`position.applying(transform)`) and the orientation is rotated by
+    /// `transform.rotation`, so the new rotation is `transform.rotation * rotation`. Scale does not change a pose.
+    ///
     /// - Parameter transform: The affine transform to apply.
     /// - Returns: A new transformed pose.
     /// - Complexity: O(1)
     public func applying(_ transform: AffineTransform3D) -> Pose3D {
         let newPosition = position.applying(transform)
-        let newRotation = rotation.quaternion * transform.rotation.quaternion
+        let newRotation = transform.rotation.quaternion * rotation.quaternion
         return Pose3D(position: newPosition, rotation: Rotation3D(quaternion: newRotation))
     }
 }
@@ -102,6 +106,9 @@ extension Pose3D: Translatable3D {
 extension Pose3D: Rotatable3D {
 
     /// Returns a new pose rotated by the specified quaternion.
+    ///
+    /// The position does not change. The quaternion is applied in the pose's own frame, before the pose's
+    /// rotation: the new rotation is `rotation * quaternion`.
     ///
     /// - Parameter quaternion: The quaternion to apply.
     /// - Returns: A new rotated pose.
